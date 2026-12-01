@@ -1,0 +1,52 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            archive: linux-x86_64.tar.gz
+          - os: windows-latest
+            archive: windows-x86_64.zip
+          - os: macos-latest
+            archive: macos-arm64.tar.gz
+    runs-on: ${{ matrix.os }}
+    env:
+      ARCHIVE: tenchu-${{ github.ref_name }}-${{ matrix.archive }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build libasound2-dev libpulse-dev \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev \
+            libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev libdecor-0-dev libudev-dev
+      - run: cargo build --release --locked -p tenchu --features sdl3/build-from-source-static
+      - if: runner.os != 'Windows'
+        run: tar czf "$ARCHIVE" -C target/release tenchu -C "$GITHUB_WORKSPACE" README.md LICENSE-MIT LICENSE-APACHE
+      - if: runner.os == 'Windows'
+        run: Compress-Archive -Path target/release/tenchu.exe, README.md, LICENSE-MIT, LICENSE-APACHE -DestinationPath $env:ARCHIVE
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ARCHIVE }}
+          path: ${{ env.ARCHIVE }}
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --generate-notes tenchu-*
+        env:
+          GH_TOKEN: ${{ github.token }}

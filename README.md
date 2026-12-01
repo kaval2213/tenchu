@@ -12,6 +12,14 @@ The repository holds no game assets. You need your own disc of one of the suppor
 
 Several editions can be imported side by side and picked in the menu.
 
+## Download
+
+Builds for Linux (x86_64), Windows (x86_64) and macOS (Apple silicon) are on the Releases page. Unpack the archive and
+run `tenchu`.
+
+- Linux needs a Vulkan driver: `sudo apt install mesa-vulkan-drivers` on Debian/Ubuntu.
+- macOS: the build is not signed, so on the first run open it with Open from the context menu.
+
 ## Build on Linux
 
 Debian/Ubuntu, with Rust installed through [rustup](https://rustup.rs):
@@ -28,11 +36,10 @@ Cross-compiled from Linux; SDL3 is built from source:
 ```
 sudo apt install rustup gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 cmake
 rustup target add x86_64-pc-windows-gnu
-cargo build --release -p tenchu --target x86_64-pc-windows-gnu --features sdl3/build-from-source --target-dir target/win
+cargo build --release -p tenchu --target x86_64-pc-windows-gnu --features sdl3/build-from-source-static --target-dir target/win
 ```
 
-Ship `target/win/x86_64-pc-windows-gnu/release/tenchu.exe` with `SDL3.dll` next to it; nothing else is needed on
-Windows 10 or later.
+`target/win/x86_64-pc-windows-gnu/release/tenchu.exe` needs nothing else on Windows 10 or later.
 
 ## Import a disc
 
@@ -47,7 +54,8 @@ cargo run --release -- /dev/sr0
 
 ## Files
 
-Everything lives in the user's data directory: `~/.local/share/tenchu/` on Linux, `%APPDATA%\tenchu\` on Windows.
+Everything lives in the user's data directory: `~/.local/share/tenchu/` on Linux, `%APPDATA%\tenchu\` on Windows,
+`~/Library/Application Support/tenchu/` on macOS.
 
 - `data/<edition>/` — the imported disc (`eu`, `us`, `jp`, `jp1`).
 - `saves/<edition>.toml` — the save.
