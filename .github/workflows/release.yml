@@ -19,7 +19,7 @@ jobs:
     env:
       ARCHIVE: tenchu-${{ github.ref_name }}-${{ matrix.archive }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - if: runner.os == 'Linux'
@@ -33,7 +33,7 @@ jobs:
         run: tar czf "$ARCHIVE" -C target/release tenchu -C "$GITHUB_WORKSPACE" README.md LICENSE-MIT LICENSE-APACHE
       - if: runner.os == 'Windows'
         run: Compress-Archive -Path target/release/tenchu.exe, README.md, LICENSE-MIT, LICENSE-APACHE -DestinationPath $env:ARCHIVE
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ env.ARCHIVE }}
           path: ${{ env.ARCHIVE }}
@@ -44,7 +44,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           merge-multiple: true
       - run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --generate-notes tenchu-*
