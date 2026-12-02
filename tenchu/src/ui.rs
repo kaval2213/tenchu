@@ -20,8 +20,8 @@ use wgpu::Backend;
 
 use crate::data::{self, DataDir, Job, Pick};
 use crate::input::stick;
-use crate::settings::{Action, Bindings, Control, MouseControl, PadControl, Settings, Video};
-use crate::{BACKENDS, probe, remembered};
+use crate::settings::{Action, Bindings, Control, MouseControl, PadControl, Settings};
+use crate::{BACKENDS, drivers, probe, remembered, remembered_driver};
 
 pub enum Choice {
     Resume,
@@ -36,6 +36,7 @@ struct State {
     /// The action whose "+" waits for the next press of its device.
     waiting: Option<(Action, Device)>,
     backend: Probed,
+    driver: Probed,
 }
 
 /// A choice whose probe runs before it is taken.
@@ -120,6 +121,7 @@ impl Ui {
                 tab: Tab::Controls,
                 waiting: None,
                 backend: Probed::default(),
+                driver: Probed::default(),
             },
             caught: None,
             cursor: None,
@@ -353,11 +355,15 @@ fn menu(
         tab,
         waiting,
         backend,
+        driver,
     } = state;
     let mut choice = None;
     if let Some(name) = backend.passed() {
         settings.video.backend = Some(name.to_owned());
         choice = Some(Choice::Restart);
+    }
+    if let Some(name) = driver.passed() {
+        settings.sound.driver = Some(name.to_owned());
     }
     egui::Window::new("Tenchu")
         .collapsible(false)
@@ -376,13 +382,31 @@ fn menu(
                 Tab::Display => {
                     ui.checkbox(&mut settings.video.fullscreen, "Fullscreen");
                     ui.checkbox(&mut settings.video.vsync, "VSync");
-                    backend_choice(ui, &settings.video, backend, playing);
+                    probed_choice(
+                        ui,
+                        "GPU backend",
+                        "gpu",
+                        BACKENDS.iter().map(|option| option.to_str()),
+                        remembered(settings.video.backend.as_deref()).map(Backend::to_str),
+                        backend,
+                    );
+                    if playing {
+                        ui.label("Changing it restarts the game: the stage ends.");
+                    }
                 }
                 Tab::Sound => {
                     let sound = &mut settings.sound;
                     ui.checkbox(&mut sound.stereo, "Stereo");
                     ui.add(volume(&mut sound.music, "Music"));
                     ui.add(volume(&mut sound.effects, "Effects"));
+                    probed_choice(
+                        ui,
+                        "Audio driver",
+                        "audio",
+                        drivers(),
+                        remembered_driver(sound.driver.as_deref()),
+                        driver,
+                    );
                 }
                 Tab::Data => data_tab(ui, window, data),
             }
@@ -402,21 +426,27 @@ fn menu(
     choice
 }
 
-/// The GPU backends of this system; another one picked is probed, then the game restarts on it.
-fn backend_choice(ui: &mut egui::Ui, video: &Video, backend: &mut Probed, playing: bool) {
-    let current = remembered(video.backend.as_deref());
+/// `options` of the probe `kind`, `current` checked; another one picked is probed.
+fn probed_choice(
+    ui: &mut egui::Ui,
+    label: &str,
+    kind: &'static str,
+    options: impl Iterator<Item = &'static str>,
+    current: Option<&'static str>,
+    probed: &mut Probed,
+) {
     let mut picked = current;
     ui.horizontal(|ui| {
-        ui.add_enabled_ui(backend.running.is_none(), |ui| {
-            egui::ComboBox::from_label("GPU backend")
-                .selected_text(current.map_or("", Backend::to_str))
+        ui.add_enabled_ui(probed.running.is_none(), |ui| {
+            egui::ComboBox::from_label(label)
+                .selected_text(current.unwrap_or(""))
                 .show_ui(ui, |ui| {
-                    for &option in BACKENDS {
-                        ui.selectable_value(&mut picked, Some(option), option.to_str());
+                    for option in options {
+                        ui.selectable_value(&mut picked, Some(option), option);
                     }
                 });
         });
-        if backend.running.is_some() {
+        if probed.running.is_some() {
             ui.spinner();
             ui.label("Checking…");
         }
@@ -424,12 +454,9 @@ fn backend_choice(ui: &mut egui::Ui, video: &Video, backend: &mut Probed, playin
     if let Some(option) = picked
         && (picked != current)
     {
-        backend.start(["gpu", option.to_str()]);
+        probed.start([kind, option]);
     }
-    if playing {
-        ui.label("Changing it restarts the game: the stage ends.");
-    }
-    if let Some(why) = &backend.failed {
+    if let Some(why) = &probed.failed {
         ui.colored_label(ui.visuals().error_fg_color, why);
     }
 }
@@ -480,7 +507,7 @@ fn controls(ui: &mut egui::Ui, settings: &mut Settings, waiting: &mut Option<(Ac
     if ui.button("Defaults").clicked() {
         *settings = Settings {
             video: settings.video.clone(),
-            sound: settings.sound,
+            sound: settings.sound.clone(),
             data: settings.data.clone(),
             ..Settings::default()
         };

@@ -62,6 +62,16 @@ const BACKENDS: &[Backend] = if cfg!(windows) {
 } else {
     &[Backend::Vulkan, Backend::Gl]
 };
+/// The SDL audio drivers to probe, best first; those this build of SDL lacks are skipped.
+const DRIVERS: &[&str] = if cfg!(windows) {
+    &["wasapi", "directsound"]
+} else if cfg!(target_os = "macos") {
+    &["coreaudio"]
+} else {
+    &["pipewire", "pulseaudio", "alsa"]
+};
+/// The SDL hint, and the environment variable over it, naming the audio driver.
+const AUDIO_DRIVER: &str = "SDL_AUDIO_DRIVER";
 
 /// Where the window goes next.
 enum To {
@@ -135,11 +145,15 @@ impl Overlay {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if let [flag, gpu, backend] = &args[..]
+    if let [flag, kind, name] = &args[..]
         && (flag == PROBE)
-        && (gpu == "gpu")
     {
-        let Err(error) = probe_gpu(Backends::from_comma_list(backend)) else {
+        let probed = match kind.as_str() {
+            "gpu" => probe_gpu(Backends::from_comma_list(name)),
+            "audio" => probe_audio(name),
+            _ => Err(USAGE.into()),
+        };
+        let Err(error) = probed else {
             return ExitCode::SUCCESS;
         };
         eprintln!("{error}");
@@ -172,16 +186,31 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
         None => match remembered(settings.video.backend.as_deref()) {
             Some(backend) => backend.into(),
             None => {
-                let backend = first_probed()?;
-                settings.video.backend = Some(backend.to_str().to_owned());
+                let name = first_probed("gpu", BACKENDS.iter().map(|backend| backend.to_str()))?;
+                settings.video.backend = Some(name.to_owned());
                 settings.save(&settings_path)?;
-                backend.into()
+                Backends::from_comma_list(name)
             }
         },
     };
     let video = sdl.video()?;
+    let driver = match std::env::var_os(AUDIO_DRIVER) {
+        Some(_) => Ok(None),
+        None => match remembered_driver(settings.sound.driver.as_deref()) {
+            Some(driver) => Ok(Some(driver)),
+            None => {
+                let probed = first_probed("audio", drivers());
+                if let Ok(driver) = probed {
+                    settings.sound.driver = Some(driver.to_owned());
+                    settings.save(&settings_path)?;
+                }
+                probed.map(Some)
+            }
+        },
+    };
     // No sound device: the game plays silent.
-    let audio = open_audio(&sdl)
+    let mut audio = driver
+        .and_then(|driver| open_audio(&sdl, driver).map_err(|e| e.to_string()))
         .inspect_err(|e| eprintln!("no sound: {e}"))
         .ok();
     let mut mixer = Mixer::default();
@@ -632,6 +661,14 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
         if settings.video != before.video {
             apply(&settings.video, &mut window, &surface, &device, &mut config)?;
         }
+        if settings.sound.driver != before.sound.driver {
+            // The subsystem closes with the last stream: the next one opens on the new driver.
+            drop(audio.take());
+            audio = open_audio(&sdl, settings.sound.driver.as_deref())
+                .inspect_err(|e| eprintln!("no sound: {e}"))
+                .ok();
+            eprintln!("TMP driver now {}", sdl.audio()?.current_audio_driver());
+        }
         if settings != before {
             settings.save(&settings_path)?;
             controls.set(&settings);
@@ -735,13 +772,30 @@ fn remembered(name: Option<&str>) -> Option<Backend> {
         .find(|&backend| named.contains(backend.into()))
 }
 
-/// The first of `BACKENDS` whose probe passes; none: why each failed.
-fn first_probed() -> Result<Backend, String> {
-    let mut failed = String::from("no GPU backend works:");
-    for &backend in BACKENDS {
-        match probe(&["gpu", backend.to_str()]) {
-            Ok(()) => return Ok(backend),
-            Err(why) => failed += &format!("\n{backend}: {why}"),
+/// `DRIVERS` this build of SDL has.
+fn drivers() -> impl Iterator<Item = &'static str> {
+    DRIVERS
+        .iter()
+        .copied()
+        .filter(|&driver| sdl3::audio::drivers().any(|built| built == driver))
+}
+
+/// The driver `name` remembers, if this build probes it.
+fn remembered_driver(name: Option<&str>) -> Option<&'static str> {
+    let name = name?;
+    drivers().find(|driver| driver.eq_ignore_ascii_case(name))
+}
+
+/// The first of `names` whose probe of `kind` passes; none: why each failed.
+fn first_probed(
+    kind: &str,
+    names: impl IntoIterator<Item = &'static str>,
+) -> Result<&'static str, String> {
+    let mut failed = format!("no {kind} backend works:");
+    for name in names {
+        match probe(&[kind, name]) {
+            Ok(()) => return Ok(name),
+            Err(why) => failed += &format!("\n{name}: {why}"),
         }
     }
     Err(failed)
@@ -799,6 +853,13 @@ fn probe_gpu(backends: Backends) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// The probe of the audio driver `driver`: the game's stream on it.
+fn probe_audio(driver: &str) -> Result<(), Box<dyn Error>> {
+    let sdl = sdl3::init()?;
+    open_audio(&sdl, Some(driver))?;
+    Ok(())
+}
+
 /// The sound of the game and the screens over it.
 fn sounds<'a>(
     game: &'a mut Option<Loaded>,
@@ -811,8 +872,12 @@ fn sounds<'a>(
     .chain(overlays.iter_mut().filter_map(Overlay::sound))
 }
 
-/// A stereo `f32` stream of the default device at the mixer's rate, playing.
-fn open_audio(sdl: &sdl3::Sdl) -> Result<AudioStreamOwner, sdl3::Error> {
+/// A stereo `f32` stream of the default device of `driver` (none: SDL's choice) at the mixer's
+/// rate, playing.
+fn open_audio(sdl: &sdl3::Sdl, driver: Option<&str>) -> Result<AudioStreamOwner, sdl3::Error> {
+    if let Some(driver) = driver {
+        sdl3::hint::set(AUDIO_DRIVER, driver);
+    }
     let spec = AudioSpec::new(
         Some(sound::RATE as i32),
         Some(CHANNELS as i32),
@@ -934,5 +999,19 @@ mod tests {
         assert_eq!(remembered(Some("")), None);
         assert_eq!(remembered(Some("glide")), None);
         assert_eq!(remembered(Some("webgpu")), None, "not probed natively");
+    }
+
+    #[test]
+    fn a_remembered_driver_of_this_build_is_kept_and_any_other_probes_again() {
+        for driver in drivers() {
+            assert_eq!(remembered_driver(Some(driver)), Some(driver));
+        }
+        assert_eq!(remembered_driver(None), None);
+        assert_eq!(remembered_driver(Some("")), None);
+        assert_eq!(
+            remembered_driver(Some("dummy")),
+            None,
+            "built, but not probed"
+        );
     }
 }

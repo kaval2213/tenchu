@@ -41,14 +41,17 @@ pub struct Video {
     pub backend: Option<String>,
 }
 
-/// The original's Stereo and Volume options.
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+/// The original's Stereo and Volume options, and the audio driver.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default, deny_unknown_fields)]
 pub struct Sound {
     pub stereo: bool,
     /// 0–127, as the save holds it.
     pub music: u8,
     pub effects: u8,
+    /// The SDL audio driver that passed its probe; none or one this build lacks: the probes run
+    /// again.
+    pub driver: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Default, PartialEq, Debug)]
@@ -298,12 +301,13 @@ impl Default for Sound {
             stereo: true,
             music: volume.music,
             effects: volume.effects,
+            driver: None,
         }
     }
 }
 
 impl Sound {
-    pub fn volume(self) -> engine::sound::Volume {
+    pub fn volume(&self) -> engine::sound::Volume {
         engine::sound::Volume {
             music: self.music,
             effects: self.effects,
