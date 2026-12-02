@@ -15,9 +15,11 @@ Several editions can be imported side by side and picked in the menu.
 ## Download
 
 Builds for Linux (x86_64), Windows (x86_64) and macOS (Apple silicon) are on the Releases page. Unpack the archive and
-run `tenchu`.
+run `tenchu` (on macOS, `Tenchu.app`).
 
-- Linux needs a Vulkan driver: `sudo apt install mesa-vulkan-drivers` on Debian/Ubuntu.
+- Linux needs a Vulkan driver: `sudo apt install mesa-vulkan-drivers` on Debian/Ubuntu. For a menu entry with the
+  icon, put `tenchu` in `~/.local/bin`, `tenchu.desktop` in `~/.local/share/applications` and `tenchu.png` in
+  `~/.local/share/icons/hicolor/256x256/apps`.
 - macOS: the build is not signed, so on the first run open it with Open from the context menu.
 
 ## Build on Linux
@@ -105,4 +107,5 @@ TENCHU_DATA=~/.local/share/tenchu/data/eu TENCHU_IMAGE=path/to/disc.cue cargo te
 
 Licensed under either of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
 
-The Japanese font in `engine/src/kanji.bin` is made from Shinonome 16, which is in the public domain.
+The Japanese font in `engine/src/kanji.bin` and the icon in `tenchu/res` are made from Shinonome 16, which is in the
+public domain.

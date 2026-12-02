@@ -13,3 +13,6 @@ sdl3 = { version = "0.22", features = ["raw-window-handle"] }
 serde = { version = "1.0.229", features = ["derive"] }
 toml = "1.2.1"
 wgpu = "30"
+
+[build-dependencies]
+embed-resource = "3.0.12"

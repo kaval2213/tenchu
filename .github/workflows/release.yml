@@ -29,8 +29,15 @@ jobs:
             libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev \
             libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev libdecor-0-dev libudev-dev
       - run: cargo build --release --locked -p tenchu --features sdl3/build-from-source-static
-      - if: runner.os != 'Windows'
-        run: tar czf "$ARCHIVE" -C target/release tenchu -C "$GITHUB_WORKSPACE" README.md LICENSE-MIT LICENSE-APACHE
+      - if: runner.os == 'Linux'
+        run: tar czf "$ARCHIVE" -C target/release tenchu -C "$GITHUB_WORKSPACE/tenchu/res" tenchu.desktop tenchu.png -C "$GITHUB_WORKSPACE" README.md LICENSE-MIT LICENSE-APACHE
+      - if: runner.os == 'macOS'
+        run: |
+          mkdir -p Tenchu.app/Contents/MacOS Tenchu.app/Contents/Resources
+          cp target/release/tenchu Tenchu.app/Contents/MacOS/
+          cp tenchu/res/Info.plist Tenchu.app/Contents/
+          cp tenchu/res/tenchu.icns Tenchu.app/Contents/Resources/
+          tar czf "$ARCHIVE" Tenchu.app README.md LICENSE-MIT LICENSE-APACHE
       - if: runner.os == 'Windows'
         run: Compress-Archive -Path target/release/tenchu.exe, README.md, LICENSE-MIT, LICENSE-APACHE -DestinationPath $env:ARCHIVE
       - uses: actions/upload-artifact@v7

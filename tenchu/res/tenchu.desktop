@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Tenchu
+Comment=Tenchu: Stealth Assassins engine
+Exec=tenchu
+Icon=tenchu
+Categories=Game;
+StartupWMClass=tenchu
