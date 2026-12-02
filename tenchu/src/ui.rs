@@ -396,7 +396,7 @@ fn controls(ui: &mut egui::Ui, settings: &mut Settings, waiting: &mut Option<(Ac
     ui.checkbox(&mut settings.vibration, "Vibration");
     if ui.button("Defaults").clicked() {
         *settings = Settings {
-            video: settings.video,
+            video: settings.video.clone(),
             sound: settings.sound,
             data: settings.data.clone(),
             ..Settings::default()

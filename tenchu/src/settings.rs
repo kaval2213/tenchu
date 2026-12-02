@@ -31,11 +31,14 @@ pub struct Settings {
     pub gamepad: Bindings<PadControl>,
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default, deny_unknown_fields)]
 pub struct Video {
     pub fullscreen: bool,
     pub vsync: bool,
+    /// The GPU backend that passed its probe, as `wgpu::Backends::from_comma_list` reads it; none
+    /// or one this system lacks: the probes run again.
+    pub backend: Option<String>,
 }
 
 /// The original's Stereo and Volume options.
@@ -282,6 +285,7 @@ impl Default for Video {
         Self {
             fullscreen: false,
             vsync: true,
+            backend: None,
         }
     }
 }

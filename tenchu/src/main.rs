@@ -8,10 +8,10 @@ mod ui;
 
 use std::collections::VecDeque;
 use std::error::Error;
-use std::io;
+use std::io::{self, Read};
 use std::panic::resume_unwind;
 use std::path::PathBuf;
-use std::process::ExitCode;
+use std::process::{Command, ExitCode, Stdio};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -32,6 +32,9 @@ use sdl3::audio::{AudioFormat, AudioSpec, AudioStreamOwner};
 use sdl3::event::{Event, WindowEvent};
 use sdl3::keyboard::Scancode;
 use sdl3::messagebox::{MessageBoxFlag, show_simple_message_box};
+use sdl3::video::Window;
+use wgpu::rwh::{DisplayHandle, HandleError, HasDisplayHandle, RawDisplayHandle};
+use wgpu::{Backend, Backends};
 
 use data::DataDir;
 use input::Controls;
@@ -46,6 +49,19 @@ const USAGE: &str = "usage: tenchu [disc image to import]";
 const SOUND_AHEAD: usize = sound::RATE as usize / 20;
 /// The mixer's stereo.
 const CHANNELS: usize = 2;
+/// The hidden flag running this program as a probe of a backend: the parent survives a driver
+/// that crashes it.
+const PROBE: &str = "--probe";
+/// A probe that has not exited by then has hung in the driver.
+const PROBE_TIME: Duration = Duration::from_secs(10);
+/// The GPU backends to probe, best first: the system's own API first.
+const BACKENDS: &[Backend] = if cfg!(windows) {
+    &[Backend::Dx12, Backend::Vulkan, Backend::Gl]
+} else if cfg!(target_os = "macos") {
+    &[Backend::Metal]
+} else {
+    &[Backend::Vulkan, Backend::Gl]
+};
 
 /// Where the window goes next.
 enum To {
@@ -118,7 +134,18 @@ impl Overlay {
 }
 
 fn main() -> ExitCode {
-    let Err(error) = run() else {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let [flag, gpu, backend] = &args[..]
+        && (flag == PROBE)
+        && (gpu == "gpu")
+    {
+        let Err(error) = probe_gpu(Backends::from_comma_list(backend)) else {
+            return ExitCode::SUCCESS;
+        };
+        eprintln!("{error}");
+        return ExitCode::FAILURE;
+    }
+    let Err(error) = run(args) else {
         return ExitCode::SUCCESS;
     };
     // stderr first: the message box blocks until the user closes it.
@@ -127,9 +154,9 @@ fn main() -> ExitCode {
     ExitCode::FAILURE
 }
 
-fn run() -> Result<(), Box<dyn Error>> {
+fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
     let mut image = None;
-    for arg in std::env::args().skip(1) {
+    for arg in args {
         match arg.as_str() {
             _ if (image.is_none()) && (!arg.starts_with('-')) => image = Some(PathBuf::from(arg)),
             _ => return Err(USAGE.into()),
@@ -140,6 +167,18 @@ fn run() -> Result<(), Box<dyn Error>> {
     let pref = sdl3::filesystem::get_pref_path("", "tenchu")?;
     let settings_path = pref.join("settings.toml");
     let mut settings = Settings::load(&settings_path)?;
+    let backends = match Backends::from_env() {
+        Some(backends) => backends,
+        None => match remembered(settings.video.backend.as_deref()) {
+            Some(backend) => backend.into(),
+            None => {
+                let backend = first_probed()?;
+                settings.video.backend = Some(backend.to_str().to_owned());
+                settings.save(&settings_path)?;
+                backend.into()
+            }
+        },
+    };
     let video = sdl.video()?;
     // No sound device: the game plays silent.
     let audio = open_audio(&sdl)
@@ -153,32 +192,15 @@ fn run() -> Result<(), Box<dyn Error>> {
         .high_pixel_density()
         .build()?;
 
-    let instance =
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-    // SAFETY: `window` is declared before `surface` and is dropped after it.
-    let surface = unsafe {
-        instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::from_display_and_window(
-            &window, &window,
-        )?)?
-    };
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        compatible_surface: Some(&surface),
-        ..Default::default()
-    }))?;
-    let (device, queue) =
-        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))?;
-
-    let (width, height) = window.size_in_pixels();
-    let mut config = surface
-        .get_default_config(&adapter, width, height)
-        .ok_or("the GPU cannot present to this window")?;
-    let caps = surface.get_capabilities(&adapter);
-    config.format = *caps
-        .formats
-        .iter()
-        .find(|format| !format.is_srgb())
-        .ok_or("the GPU has no non-sRGB format for this window")?;
-    apply(settings.video, &mut window, &surface, &device, &mut config)?;
+    // SAFETY: `window` is declared before the GPU and is dropped after it.
+    let Gpu {
+        surface,
+        adapter,
+        device,
+        queue,
+        mut config,
+    } = unsafe { Gpu::new(&window, backends)? };
+    apply(&settings.video, &mut window, &surface, &device, &mut config)?;
 
     let mut renderer = Renderer::new(&device, &queue, config.format, adapter.get_info().backend);
     let mut ui = Ui::new(&device, config.format, &video);
@@ -608,7 +630,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         queue.submit([encoder.finish()]);
         queue.present(frame);
         if settings.video != before.video {
-            apply(settings.video, &mut window, &surface, &device, &mut config)?;
+            apply(&settings.video, &mut window, &surface, &device, &mut config)?;
         }
         if settings != before {
             settings.save(&settings_path)?;
@@ -628,6 +650,149 @@ fn run() -> Result<(), Box<dyn Error>> {
             fps_frames = 0;
         }
     }
+}
+
+/// The GPU presenting to a window.
+struct Gpu {
+    surface: wgpu::Surface<'static>,
+    adapter: wgpu::Adapter,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    config: wgpu::SurfaceConfiguration,
+}
+
+impl Gpu {
+    /// `backends` presenting to `window`, the instance's flags from `wgpu`'s environment variables.
+    ///
+    /// # Safety
+    ///
+    /// `window` outlives the returned GPU.
+    unsafe fn new(window: &Window, backends: Backends) -> Result<Self, Box<dyn Error>> {
+        let display = Box::new(Display(window.display_handle()?.as_raw()));
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends,
+            ..wgpu::InstanceDescriptor::new_with_display_handle_from_env(display)
+        });
+        // SAFETY: the caller's.
+        let surface = unsafe {
+            instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::from_display_and_window(
+                window, window,
+            )?)?
+        };
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            compatible_surface: Some(&surface),
+            ..Default::default()
+        }))?;
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))?;
+
+        let (width, height) = window.size_in_pixels();
+        let mut config = surface
+            .get_default_config(&adapter, width, height)
+            .ok_or("the GPU cannot present to this window")?;
+        let caps = surface.get_capabilities(&adapter);
+        config.format = *caps
+            .formats
+            .iter()
+            .find(|format| !format.is_srgb())
+            .ok_or("the GPU has no non-sRGB format for this window")?;
+        Ok(Self {
+            surface,
+            adapter,
+            device,
+            queue,
+            config,
+        })
+    }
+}
+
+/// The window's display connection, which the GL backend needs and `wgpu` takes owned.
+#[derive(Debug)]
+struct Display(RawDisplayHandle);
+
+// SAFETY: the connection is the process's and `wgpu` only reads the handle.
+unsafe impl Send for Display {}
+// SAFETY: as `Send`.
+unsafe impl Sync for Display {}
+
+impl HasDisplayHandle for Display {
+    fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
+        // SAFETY: `Gpu::new`'s caller keeps the window, and with it the connection, open.
+        Ok(unsafe { DisplayHandle::borrow_raw(self.0) })
+    }
+}
+
+/// The backend `name` remembers, if this system probes it.
+fn remembered(name: Option<&str>) -> Option<Backend> {
+    let named = Backends::from_comma_list(name?);
+    BACKENDS
+        .iter()
+        .copied()
+        .find(|&backend| named.contains(backend.into()))
+}
+
+/// The first of `BACKENDS` whose probe passes; none: why each failed.
+fn first_probed() -> Result<Backend, String> {
+    let mut failed = String::from("no GPU backend works:");
+    for &backend in BACKENDS {
+        match probe(&["gpu", backend.to_str()]) {
+            Ok(()) => return Ok(backend),
+            Err(why) => failed += &format!("\n{backend}: {why}"),
+        }
+    }
+    Err(failed)
+}
+
+/// This program run as the probe `args` (after `PROBE`): passed if it exits with success in
+/// `PROBE_TIME`; else its stderr, or its exit status if it wrote nothing.
+fn probe(args: &[&str]) -> Result<(), String> {
+    let mut child = Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
+        .arg(PROBE)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let since = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            break status;
+        }
+        if since.elapsed() >= PROBE_TIME {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("no answer in {} s", PROBE_TIME.as_secs()));
+        }
+        thread::sleep(Duration::from_millis(50));
+    };
+    if status.success() {
+        return Ok(());
+    }
+    let mut stderr = String::new();
+    if let Some(mut pipe) = child.stderr.take() {
+        let _ = pipe.read_to_string(&mut stderr);
+    }
+    match stderr.trim() {
+        "" => Err(status.to_string()),
+        why => Err(why.to_owned()),
+    }
+}
+
+/// The probe of `backends`: what the game does with the GPU before its first frame, on a hidden
+/// window.
+fn probe_gpu(backends: Backends) -> Result<(), Box<dyn Error>> {
+    let sdl = sdl3::init()?;
+    let video = sdl.video()?;
+    let window = video.window("Tenchu", 64, 64).hidden().build()?;
+    // SAFETY: `window` is declared before the GPU and is dropped after it.
+    let gpu = unsafe { Gpu::new(&window, backends)? };
+    gpu.surface.configure(&gpu.device, &gpu.config);
+    let backend = gpu.adapter.get_info().backend;
+    let _renderer = Renderer::new(&gpu.device, &gpu.queue, gpu.config.format, backend);
+    let _ui = Ui::new(&gpu.device, gpu.config.format, &video);
+    gpu.queue.submit([]);
+    Ok(())
 }
 
 /// The sound of the game and the screens over it.
@@ -718,7 +883,7 @@ fn joined<T>(thread: JoinHandle<T>) -> T {
 }
 
 fn apply(
-    video: Video,
+    video: &Video,
     window: &mut sdl3::video::Window,
     surface: &wgpu::Surface,
     device: &wgpu::Device,
@@ -754,5 +919,16 @@ mod tests {
             "the last frame drawn is not black yet",
         );
         assert_eq!(leave(&mut leaving), Some(Outcome::GameOver));
+    }
+
+    #[test]
+    fn a_remembered_backend_of_this_system_is_kept_and_any_other_probes_again() {
+        for &backend in BACKENDS {
+            assert_eq!(remembered(Some(backend.to_str())), Some(backend));
+        }
+        assert_eq!(remembered(None), None);
+        assert_eq!(remembered(Some("")), None);
+        assert_eq!(remembered(Some("glide")), None);
+        assert_eq!(remembered(Some("webgpu")), None, "not probed natively");
     }
 }
