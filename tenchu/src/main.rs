@@ -10,10 +10,12 @@ mod ui;
 
 use std::collections::VecDeque;
 use std::error::Error;
-use std::io::{self, Read};
+use std::fs::File;
+use std::io::{self, Read, Write};
 use std::panic::resume_unwind;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
+use std::sync::OnceLock;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -74,6 +76,10 @@ const DRIVERS: &[&str] = if cfg!(windows) {
 };
 /// The SDL hint, and the environment variable over it, naming the audio driver.
 const AUDIO_DRIVER: &str = "SDL_AUDIO_DRIVER";
+
+/// `tenchu.log` in the pref directory, rewritten each launch; unbuffered: a line is on disk before
+/// a crash that may follow it.
+static LOG: OnceLock<File> = OnceLock::new();
 
 /// Where the window goes next.
 enum To {
@@ -164,8 +170,8 @@ fn main() -> ExitCode {
     let Err(error) = run(args) else {
         return ExitCode::SUCCESS;
     };
-    // stderr first: the message box blocks until the user closes it.
-    eprintln!("Error: {error}");
+    // Logged first: the message box blocks until the user closes it.
+    log(&format!("Error: {error}"));
     let _ = show_simple_message_box(MessageBoxFlag::ERROR, "Tenchu", &error.to_string(), None);
     ExitCode::FAILURE
 }
@@ -181,6 +187,12 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
 
     let sdl = sdl3::init()?;
     let pref = sdl3::filesystem::get_pref_path("", "tenchu")?;
+    let _ = LOG.set(File::create(pref.join("tenchu.log"))?);
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        write_log(&info.to_string());
+        default_hook(info);
+    }));
     let settings_path = pref.join("settings.toml");
     let mut settings = Settings::load(&settings_path)?;
     let backends = match Backends::from_env() {
@@ -195,6 +207,7 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
             }
         },
     };
+    log(&format!("GPU backends: {backends:?}"));
     let video = sdl.video()?;
     let driver = match std::env::var_os(AUDIO_DRIVER) {
         Some(_) => Ok(None),
@@ -213,7 +226,7 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
     // No sound device: the game plays silent.
     let mut audio = driver
         .and_then(|driver| open_audio(&sdl, driver).map_err(|e| e.to_string()))
-        .inspect_err(|e| eprintln!("no sound: {e}"))
+        .inspect_err(|e| log(&format!("no sound: {e}")))
         .ok();
     let mut mixer = Mixer::default();
     let mut mixed = Vec::new();
@@ -230,7 +243,17 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
         device,
         queue,
         mut config,
-    } = unsafe { Gpu::new(&window, backends)? };
+    } = unsafe {
+        Gpu::new(&window, backends, |info| {
+            log(&format!(
+                "GPU adapter: {} ({}, driver {} {})",
+                info.name,
+                info.backend.to_str(),
+                info.driver,
+                info.driver_info,
+            ));
+        })?
+    };
     apply(&settings.video, &mut window, &surface, &device, &mut config)?;
 
     let mut renderer = Renderer::new(&device, &queue, config.format, adapter.get_info().backend);
@@ -322,7 +345,7 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
                 }
                 Ok(None) => (Save::new(data.opened().edition()), Launch::New),
                 Err(e) => {
-                    eprintln!("{e}");
+                    log(&e.to_string());
                     (Save::new(data.opened().edition()), Launch::Broken)
                 }
             };
@@ -667,9 +690,8 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
             // The subsystem closes with the last stream: the next one opens on the new driver.
             drop(audio.take());
             audio = open_audio(&sdl, settings.sound.driver.as_deref())
-                .inspect_err(|e| eprintln!("no sound: {e}"))
+                .inspect_err(|e| log(&format!("no sound: {e}")))
                 .ok();
-            eprintln!("TMP driver now {}", sdl.audio()?.current_audio_driver());
         }
         if settings != before {
             settings.save(&settings_path)?;
@@ -710,7 +732,11 @@ impl Gpu {
     /// # Safety
     ///
     /// `window` outlives the returned GPU.
-    unsafe fn new(window: &Window, backends: Backends) -> Result<Self, Box<dyn Error>> {
+    unsafe fn new(
+        window: &Window,
+        backends: Backends,
+        on_adapter: impl FnOnce(&wgpu::AdapterInfo),
+    ) -> Result<Self, Box<dyn Error>> {
         let display = Box::new(Display(window.display_handle()?.as_raw()));
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends,
@@ -726,6 +752,7 @@ impl Gpu {
             compatible_surface: Some(&surface),
             ..Default::default()
         }))?;
+        on_adapter(&adapter.get_info());
         let (device, queue) =
             pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))?;
 
@@ -803,9 +830,16 @@ fn first_probed(
     Err(failed)
 }
 
-/// This program run as the probe `args` (after `PROBE`): passed if it exits with success in
-/// `PROBE_TIME`; else its stderr, or its exit status if it wrote nothing.
+/// This program run as the probe `args` (after `PROBE`), logged: passed if it exits with success
+/// in `PROBE_TIME`; else its stderr, or its exit status if it wrote nothing.
 fn probe(args: &[&str]) -> Result<(), String> {
+    let probed = run_probe(args);
+    let outcome = probed.as_ref().err().map_or("passed", String::as_str);
+    log(&format!("probe {}: {outcome}", args.join(" ")));
+    probed
+}
+
+fn run_probe(args: &[&str]) -> Result<(), String> {
     let mut child = Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
         .arg(PROBE)
         .args(args)
@@ -846,13 +880,27 @@ fn probe_gpu(backends: Backends) -> Result<(), Box<dyn Error>> {
     let video = sdl.video()?;
     let window = video.window("Tenchu", 64, 64).hidden().build()?;
     // SAFETY: `window` is declared before the GPU and is dropped after it.
-    let gpu = unsafe { Gpu::new(&window, backends)? };
+    let gpu = unsafe { Gpu::new(&window, backends, |_| ())? };
     gpu.surface.configure(&gpu.device, &gpu.config);
     let backend = gpu.adapter.get_info().backend;
     let _renderer = Renderer::new(&gpu.device, &gpu.queue, gpu.config.format, backend);
     let _ui = Ui::new(&gpu.device, gpu.config.format, &video);
     gpu.queue.submit([]);
     Ok(())
+}
+
+/// `line` to stderr and the log.
+fn log(line: &str) {
+    eprintln!("{line}");
+    write_log(line);
+}
+
+/// `line` to the log, once it is open.
+fn write_log(line: &str) {
+    if let Some(mut file) = LOG.get() {
+        // One write: lines from other threads do not interleave.
+        let _ = file.write_all(format!("{line}\n").as_bytes());
+    }
 }
 
 /// The probe of the audio driver `driver`: the game's stream on it.
@@ -889,6 +937,10 @@ fn open_audio(sdl: &sdl3::Sdl, driver: Option<&str>) -> Result<AudioStreamOwner,
         .default_playback_device()
         .open_device_stream(Some(&spec))?;
     stream.resume()?;
+    log(&format!(
+        "audio driver: {}",
+        sdl.audio()?.current_audio_driver()
+    ));
     Ok(stream)
 }
 
