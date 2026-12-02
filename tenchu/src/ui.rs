@@ -1,6 +1,7 @@
 //! The window's menu: an egui overlay over the paused game.
 
 use std::sync::atomic::Ordering;
+use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
 use egui::{
@@ -15,14 +16,58 @@ use sdl3::event::Event;
 use sdl3::keyboard::{Keycode, Mod, Scancode, TextInputUtil};
 use sdl3::mouse::{Cursor, MouseButton, MouseWheelDirection, SystemCursor};
 use sdl3::video::Window;
+use wgpu::Backend;
 
 use crate::data::{self, DataDir, Job, Pick};
 use crate::input::stick;
-use crate::settings::{Action, Bindings, Control, MouseControl, PadControl, Settings};
+use crate::settings::{Action, Bindings, Control, MouseControl, PadControl, Settings, Video};
+use crate::{BACKENDS, probe, remembered};
 
 pub enum Choice {
     Resume,
     Quit,
+    /// The GPU backend changed: the game runs again on it.
+    Restart,
+}
+
+/// What the menu keeps between frames.
+struct State {
+    tab: Tab,
+    /// The action whose "+" waits for the next press of its device.
+    waiting: Option<(Action, Device)>,
+    backend: Probed,
+}
+
+/// A choice whose probe runs before it is taken.
+#[derive(Default)]
+struct Probed {
+    running: Option<(&'static str, JoinHandle<Result<(), String>>)>,
+    failed: Option<String>,
+}
+
+impl Probed {
+    fn start(&mut self, args: [&'static str; 2]) {
+        self.failed = None;
+        self.running = Some((args[1], thread::spawn(move || probe(&args))));
+    }
+
+    /// The probed choice once its probe passes.
+    fn passed(&mut self) -> Option<&'static str> {
+        if !self.running.as_ref()?.1.is_finished() {
+            return None;
+        }
+        let (name, thread) = self.running.take()?;
+        let outcome = thread
+            .join()
+            .unwrap_or_else(|_| Err("the probe thread panicked".to_owned()));
+        match outcome {
+            Ok(()) => Some(name),
+            Err(why) => {
+                self.failed = Some(why);
+                None
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -55,9 +100,7 @@ pub struct Ui {
     clipboard: ClipboardUtil,
     text: TextInputUtil,
     start: Instant,
-    tab: Tab,
-    /// The action whose "+" waits for the next press of its device.
-    waiting: Option<(Action, Device)>,
+    state: State,
     caught: Option<(Action, Caught)>,
     /// SDL shows the cursor only while it lives.
     cursor: Option<(SystemCursor, Cursor)>,
@@ -73,32 +116,35 @@ impl Ui {
             clipboard: video.clipboard(),
             text: video.text_input(),
             start: Instant::now(),
-            tab: Tab::Controls,
-            waiting: None,
+            state: State {
+                tab: Tab::Controls,
+                waiting: None,
+                backend: Probed::default(),
+            },
             caught: None,
             cursor: None,
         }
     }
 
     pub fn show_data(&mut self) {
-        self.tab = Tab::Data;
+        self.state.tab = Tab::Data;
     }
 
     /// Waiting for a control to bind: Esc cancels it rather than closing the menu.
     pub fn capturing(&self) -> bool {
-        self.waiting.is_some()
+        self.state.waiting.is_some()
     }
 
     pub fn event(&mut self, event: &Event, window: &Window) {
-        if let Some((action, device)) = self.waiting {
+        if let Some((action, device)) = self.state.waiting {
             if let Event::KeyDown {
                 scancode: Some(Scancode::Escape),
                 ..
             } = event
             {
-                self.waiting = None;
+                self.state.waiting = None;
             } else if let Some(control) = caught(event, device) {
-                self.waiting = None;
+                self.state.waiting = None;
                 self.caught = Some((action, control));
             }
             return;
@@ -190,12 +236,14 @@ impl Ui {
         self.input.events.push(ui_event);
     }
 
-    /// Runs the menu for a frame; `paint` draws its output.
+    /// Runs the menu for a frame; `paint` draws its output. `playing`: a restart would end the
+    /// stage.
     pub fn run(
         &mut self,
         window: &Window,
         settings: &mut Settings,
         data: &mut DataDir,
+        playing: bool,
     ) -> (Option<Choice>, egui::FullOutput) {
         match self.caught.take() {
             Some((action, Caught::Key(key))) => Settings::bind(&mut settings.keyboard, action, key),
@@ -222,14 +270,7 @@ impl Ui {
             .native_pixels_per_point = Some(scale);
         let mut choice = None;
         let output = self.ctx.run_pass(input, |ctx| {
-            choice = menu(
-                ctx,
-                window,
-                settings,
-                data,
-                &mut self.tab,
-                &mut self.waiting,
-            );
+            choice = menu(ctx, window, settings, data, &mut self.state, playing);
         });
 
         for command in &output.platform_output.commands {
@@ -305,10 +346,19 @@ fn menu(
     window: &Window,
     settings: &mut Settings,
     data: &mut DataDir,
-    tab: &mut Tab,
-    waiting: &mut Option<(Action, Device)>,
+    state: &mut State,
+    playing: bool,
 ) -> Option<Choice> {
+    let State {
+        tab,
+        waiting,
+        backend,
+    } = state;
     let mut choice = None;
+    if let Some(name) = backend.passed() {
+        settings.video.backend = Some(name.to_owned());
+        choice = Some(Choice::Restart);
+    }
     egui::Window::new("Tenchu")
         .collapsible(false)
         .resizable(false)
@@ -326,6 +376,7 @@ fn menu(
                 Tab::Display => {
                     ui.checkbox(&mut settings.video.fullscreen, "Fullscreen");
                     ui.checkbox(&mut settings.video.vsync, "VSync");
+                    backend_choice(ui, &settings.video, backend, playing);
                 }
                 Tab::Sound => {
                     let sound = &mut settings.sound;
@@ -349,6 +400,38 @@ fn menu(
             });
         });
     choice
+}
+
+/// The GPU backends of this system; another one picked is probed, then the game restarts on it.
+fn backend_choice(ui: &mut egui::Ui, video: &Video, backend: &mut Probed, playing: bool) {
+    let current = remembered(video.backend.as_deref());
+    let mut picked = current;
+    ui.horizontal(|ui| {
+        ui.add_enabled_ui(backend.running.is_none(), |ui| {
+            egui::ComboBox::from_label("GPU backend")
+                .selected_text(current.map_or("", Backend::to_str))
+                .show_ui(ui, |ui| {
+                    for &option in BACKENDS {
+                        ui.selectable_value(&mut picked, Some(option), option.to_str());
+                    }
+                });
+        });
+        if backend.running.is_some() {
+            ui.spinner();
+            ui.label("Checking…");
+        }
+    });
+    if let Some(option) = picked
+        && (picked != current)
+    {
+        backend.start(["gpu", option.to_str()]);
+    }
+    if playing {
+        ui.label("Changing it restarts the game: the stage ends.");
+    }
+    if let Some(why) = &backend.failed {
+        ui.colored_label(ui.visuals().error_fg_color, why);
+    }
 }
 
 /// 0..=`MAX_VOLUME` shown as 0–100 %.

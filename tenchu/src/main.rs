@@ -621,7 +621,7 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
         );
         let choice = match menu {
             true => {
-                let (choice, output) = ui.run(&window, &mut settings, &mut data);
+                let (choice, output) = ui.run(&window, &mut settings, &mut data, game.is_some());
                 ui.paint(&window, &device, &queue, &mut encoder, &view, output);
                 choice
             }
@@ -639,6 +639,10 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
         match choice {
             Some(Choice::Quit) => return Ok(()),
             Some(Choice::Resume) => menu = false,
+            Some(Choice::Restart) => {
+                Command::new(std::env::current_exe()?).spawn()?;
+                return Ok(());
+            }
             None => {}
         }
 
