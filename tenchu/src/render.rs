@@ -26,8 +26,6 @@ pub const PROJECTION_H: f32 = 300.0;
 /// drops the polygon. Nearer, a part the eye passes through in first person fills the screen.
 const NEAR: f32 = PROJECTION_H / 2.0;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-/// MSAA of models; every renderable format supports 4.
-const SAMPLES: u32 = 4;
 /// A quad's corners (as `Quad::corners`) in its two triangles, both clockwise on the screen.
 const QUAD_TRIANGLES: [usize; 6] = [0, 1, 2, 2, 1, 3];
 
@@ -455,9 +453,12 @@ pub struct Renderer {
     /// Semi-transparent runs of models, sorted with the sprites.
     translucent: Pipelines,
     models: Slots<GpuModel>,
-    /// Multisampled colour, map OT key and map depth (`KEY`) and depth of models, the colour
-    /// resolved into the frame.
+    /// Colour, map OT key and map depth (`KEY`) and depth of models, `samples` each; the colour
+    /// resolved into the frame, unused at 1 sample.
     targets: Option<[wgpu::Texture; 4]>,
+    /// MSAA of models: 4, which every renderable format supports, but 1 on GL, where wgpu-hal
+    /// cannot sample multisampled textures (`map_layout`).
+    samples: u32,
 }
 
 const VERTEX_FLOATS: usize = 7;
@@ -479,8 +480,25 @@ impl Renderer {
     });
 
     /// `format` must not be sRGB: the PS1 blends stored values, not linear light.
-    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
-        let shader = device.create_shader_module(wgpu::include_wgsl!("render.wgsl"));
+    pub fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        format: wgpu::TextureFormat,
+        backend: wgpu::Backend,
+    ) -> Self {
+        let samples = match backend {
+            wgpu::Backend::Gl => 1,
+            _ => 4,
+        };
+        let source = include_str!("render.wgsl");
+        let source = match samples {
+            1 => source.replace("texture_multisampled_2d", "texture_2d"),
+            _ => source.to_owned(),
+        };
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("render.wgsl"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: None,
             entries: &[
@@ -538,7 +556,7 @@ impl Renderer {
             ty: wgpu::BindingType::Texture {
                 sample_type: wgpu::TextureSampleType::Float { filterable: false },
                 view_dimension: wgpu::TextureViewDimension::D2,
-                multisampled: true,
+                multisampled: samples > 1,
             },
             count: None,
         };
@@ -568,7 +586,7 @@ impl Renderer {
             9 => Float32x2,
             10 => Uint32,
         ];
-        let pipeline = |spec: Spec| spec.build(device, &shader, format);
+        let pipeline = |spec: Spec| spec.build(device, &shader, format, samples);
         // Sprites: in the models' pass, behind what is nearer, texels as crisp as the models'.
         let pipelines = |sprite: bool| {
             Pipelines::new(|texels, blend, stp_alpha| {
@@ -655,6 +673,7 @@ impl Renderer {
             map_layout,
             models: Slots(Vec::new()),
             targets: None,
+            samples,
         };
         let white = renderer.texture(device, queue, 1, 1, &[[0xff, 0xff, 0xff, engine::tim::STP]]);
         debug_assert_eq!(white, Self::WHITE);
@@ -977,7 +996,7 @@ impl Renderer {
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
-            sample_count: SAMPLES,
+            sample_count: self.samples,
             dimension: wgpu::TextureDimension::D2,
             format,
             usage: match format == KEY {
@@ -999,6 +1018,10 @@ impl Renderer {
         let [color, key, map_depth, depth] = (self.targets.as_ref().unwrap())
             .each_ref()
             .map(|t| t.create_view(&Default::default()));
+        let (color, resolve_target) = match self.samples {
+            1 => (target, None),
+            _ => (&color, Some(target)),
+        };
         let attachment = |view, clear: f64| {
             Some(wgpu::RenderPassColorAttachment {
                 view,
@@ -1015,7 +1038,7 @@ impl Renderer {
         };
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             color_attachments: &[
-                attachment(&color, 0.0),
+                attachment(color, 0.0),
                 attachment(&key, f64::from(NO_MAP)),
                 attachment(&map_depth, 0.0),
             ],
@@ -1077,12 +1100,15 @@ impl Renderer {
         });
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &color,
-                resolve_target: Some(target),
+                view: color,
+                resolve_target,
                 depth_slice: None,
                 ops: wgpu::Operations {
                     load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Discard,
+                    store: match resolve_target {
+                        Some(_) => wgpu::StoreOp::Discard,
+                        None => wgpu::StoreOp::Store,
+                    },
                 },
             })],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
@@ -1227,6 +1253,7 @@ impl Spec<'_> {
         device: &wgpu::Device,
         shader: &wgpu::ShaderModule,
         format: wgpu::TextureFormat,
+        samples: u32,
     ) -> wgpu::RenderPipeline {
         let targets = [
             Some(wgpu::ColorTargetState {
@@ -1268,7 +1295,7 @@ impl Spec<'_> {
             }),
             multisample: wgpu::MultisampleState {
                 count: match self.depth_write {
-                    Some(_) => SAMPLES,
+                    Some(_) => samples,
                     None => 1,
                 },
                 ..Default::default()

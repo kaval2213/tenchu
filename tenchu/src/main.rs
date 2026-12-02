@@ -180,7 +180,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         .ok_or("the GPU has no non-sRGB format for this window")?;
     apply(settings.video, &mut window, &surface, &device, &mut config)?;
 
-    let mut renderer = Renderer::new(&device, &queue, config.format);
+    let mut renderer = Renderer::new(&device, &queue, config.format, adapter.get_info().backend);
     let mut ui = Ui::new(&device, config.format, &video);
     data::migrate(&pref)?;
     let mut data = DataDir::open(image, &settings, &pref);

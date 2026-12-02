@@ -263,6 +263,7 @@ fn fs_model_all(in: Varyings) -> Opaque {
     return Opaque(fogged(texel, in), map_key(in), in.position.z);
 }
 
+// `texture_2d` without MSAA (render.rs's `samples`), where `textureLoad`'s sample is level 0.
 @group(2) @binding(0) var map_keys: texture_multisampled_2d<f32>;
 @group(2) @binding(1) var map_depths: texture_multisampled_2d<f32>;
 
