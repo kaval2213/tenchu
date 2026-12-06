@@ -1,8 +1,7 @@
 # tenchu
 
 A reimplementation of the engine of *Tenchu: Stealth Assassins* (PlayStation, 1998) in Rust, with SDL3 and wgpu.
-The game logic runs at the original's tick rate and is drawn with interpolation at the monitor's refresh rate, in
-floating point, without the console's vertex jitter and affine texture warping.
+It plays the original's missions, cutscenes and menus with the same timings, and fixes the original's bugs.
 
 The repository holds no game assets. You need your own disc of one of the supported editions:
 
@@ -11,6 +10,34 @@ The repository holds no game assets. You need your own disc of one of the suppor
 - Japan and Japan Rev 1 (SLPS-01272)
 
 Several editions can be imported side by side and picked in the menu.
+
+## Differences from the original
+
+Graphics:
+
+- The game logic runs at the edition's tick rate (25 per second in Europe, 30 elsewhere) and is drawn with
+  interpolation at the monitor's refresh rate.
+- 3D in floating point at the window's resolution: no vertex jitter, perspective-correct textures, filtered with
+  mipmaps, 16× anisotropy and 4× MSAA.
+- A depth buffer instead of the ordering table: no polygons drawn in the wrong order, no near polygons thrown away, no
+  limit of 100 map objects. Polygons that cross the near plane are clipped instead of dropped whole.
+- Fog per pixel instead of per polygon.
+- Any window shape: wider than 4:3 shows more at the sides, narrower more above and below. 2D screens stay 4:3 with
+  black bars.
+- Smooth motion where the original stepped: animation curves, flowing water, fades.
+
+Sound:
+
+- A floating-point mixer with smooth panning; starts in stereo.
+- Music and speech loop without a gap; the volume sliders change playing music and speech at once.
+
+Everything else:
+
+- Keyboard and mouse besides the gamepad, with rebinding.
+- Loading is near-instant: there is no CD to wait for.
+- The memory card is a file: no inserting or formatting, saving is instant.
+- A folder of mods that replace the game's files.
+- The options screen leaves stereo, volume, button layout and vibration to the window's menu.
 
 ## Download
 
@@ -89,6 +116,76 @@ options, results, a memory card question), Esc is △.
 | Select (map) | Tab | | Back |
 
 In the item select, Backspace gives an item back.
+
+## Bugs of the original fixed
+
+Graphics:
+
+- Nearby map objects had no fog, so a step of brightness ran along the edge of each map cell and jumped as the camera
+  moved.
+- Semi-transparent polygons (water, glass) turned opaque with distance.
+- Large map objects such as floors vanished at the bottom and sides of the screen.
+- Half of Echigoya's face showed the whole texture page backwards in a stripe; seams on Tengu and Hikone did the same
+  in thin slivers.
+- The top-left tile of the character select background was copied from the row below.
+- A medicine lying on the ground shrank for good once the player had drunk one.
+- Some arrows stuck in a body at an angle unrelated to it, as they flew.
+- Weather particles that left the box around the camera came back in the middle, in front of the camera, instead of at
+  the opposite edge.
+- The ki indicator could show a negative distance as garbled digits.
+
+Animation and camera:
+
+- Slow moves in long animations (stances, idling) followed the wrong curve and jerked at the end of a segment.
+- The camera jerked into fast motion when it reversed (climbing a ledge, turning at a corner) instead of starting
+  smoothly.
+- The cutscene camera spiralled in towards its target instead of circling it.
+
+Gameplay:
+
+- On a 10-unit strip at the far edge of some floor areas the floor was looked up in the wrong place: a character could
+  fall through or an item fail to land.
+- A character landed on from above staggered forward or back by the height of the floor, not by the side the other
+  came from.
+- The recoil of clashing blades depended on the number of characters and items on the map, not on the strength of the
+  blow.
+- A severed head or arm flying off a roof edge or over a pit vanished in mid-air.
+- A reinforcement could hop at the moment it appeared.
+- The grappling hook could end the pull a tick early or late at the edge of a roof or wall.
+- A shot, arrow, shuriken or mine aimed at a character who was striking at that moment sometimes did no harm.
+
+Enemies and allies:
+
+- An enemy could step back into water or off a drop when the points in front of and behind it were in the same floor
+  area.
+- A guard eating bait could turn his head towards the level's origin point.
+- The dog with nothing to fight stood still and put away its weapon again every 0.6 seconds instead of following its
+  owner.
+
+Sound:
+
+- After a long time in the menus, ambient sounds of a mission started only minutes later.
+- Footsteps behind and to the side drifted back to the centre four times per turn instead of panning by direction.
+
+Menus:
+
+- A mission replayed with Start and then left from the results screen made the next mission start without its
+  briefing.
+- A press in the last field of the title's fade-out opened the title menu again.
+- A press in the last field of the character select's fade-out changed the choice: Rikimaru picked, Ayame played.
+- With a language other than English picked at the first start, the menus spoke English until the first mission.
+
+Japanese editions:
+
+- A guard without a patrol route, pushed away from home, turned towards a garbage point instead of home.
+- The body's hit box lagged behind in a dash, stayed a tick at the old place after teleporting, and kept the old shape
+  for a tick after putting on a disguise.
+- The kill from behind or in front was picked by where the victim was looking, which for a victim looking at nothing
+  was garbage memory.
+- A body killed at a floor edge, and a character pressed to a wall that vanished, could jerk to a random point or
+  angle.
+- Rev 1 removed an ally's dog that an enemy was fighting; a deflected arrow was drawn a frame after it was gone; the
+  first frame of rain started from garbage memory; some memory was freed twice.
 
 ## Tests
 
