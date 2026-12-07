@@ -661,27 +661,32 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
             },
             (None, None) => Frame::default(),
         };
-        let view = frame
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        renderer.draw(
-            &device,
-            &mut encoder,
-            &view,
-            (config.width, config.height),
-            &drawn,
-            canvas,
-        );
-        let choice = match menu {
-            true => {
-                let (choice, output) = ui.run(&window, &mut settings, &mut data, game.is_some());
-                ui.paint(&window, &device, &queue, &mut encoder, &view, output);
-                choice
-            }
-            false => None,
+        let choice = {
+            let view = frame
+                .texture
+                .create_view(&wgpu::TextureViewDescriptor::default());
+            let mut encoder =
+                device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+            renderer.draw(
+                &device,
+                &mut encoder,
+                &view,
+                (config.width, config.height),
+                &drawn,
+                canvas,
+            );
+            let choice = match menu {
+                true => {
+                    let (choice, output) =
+                        ui.run(&window, &mut settings, &mut data, game.is_some());
+                    ui.paint(&window, &device, &queue, &mut encoder, &view, output);
+                    choice
+                }
+                false => None,
+            };
+            queue.submit([encoder.finish()]);
+            choice
         };
-        queue.submit([encoder.finish()]);
         queue.present(frame);
         if settings.video != before.video {
             apply(&settings.video, &mut window, &surface, &device, &mut config)?;
