@@ -11,7 +11,7 @@ pub use engine::effect::Blend;
 use engine::font::Font;
 use engine::glam::{Mat4, Vec2, Vec3, Vec4};
 use engine::texture::Textures;
-use engine::tmd::Mesh;
+use engine::tmd::{Mesh, Polygon};
 use wgpu::util::{DeviceExt, TextureDataOrder};
 
 pub const CANVAS_WIDTH: f32 = 320.0;
@@ -886,6 +886,13 @@ fn run<K: PartialEq>(runs: &mut Vec<(K, Vec<u8>)>, key: K) -> &mut Vec<u8> {
     &mut runs[i].1
 }
 
+/// Whether `polygon` faces the eye from anywhere: the PS1 culls a quad whole by the turn of
+/// corners 0-1-2 alone, and corners on one line never turn.
+fn ever_faces(mesh: &Mesh, polygon: &Polygon) -> bool {
+    let [a, b, c] = [0, 1, 2].map(|i| Vec3::from(mesh.vertices[usize::from(polygon.vertices[i])]));
+    (b - a).cross(c - a) != Vec3::ZERO
+}
+
 impl Renderer {
     fn model<'a>(
         &mut self,
@@ -897,7 +904,7 @@ impl Renderer {
     ) -> ModelId {
         let mut by_texture = Vec::new();
         for (part, mesh) in parts.into_iter().enumerate() {
-            for polygon in &mesh.polygons {
+            for polygon in mesh.polygons.iter().filter(|p| ever_faces(mesh, p)) {
                 // The GPU modulates a texel by colour / 0x80 and draws an untextured colour as is.
                 let (key, uv, one) = match polygon.texture {
                     None => (None, [[0.0; 2]; 4], 255.0),
@@ -1483,6 +1490,31 @@ mod tests {
     }
 
     /// Both triangles turn as corners 0-1-2, the uv of each corner its own.
+    /// Goo's back has a spike drawn as a quad whose corners 0 and 1 coincide: the PS1 never shows it.
+    #[test]
+    fn a_quad_with_corners_0_1_2_on_a_line_never_faces() {
+        let mesh = Mesh {
+            vertices: vec![
+                [0.0; 3],
+                [100.0, 0.0, 0.0],
+                [0.0, 100.0, 0.0],
+                [50.0, 0.0, 0.0],
+            ],
+            polygons: Vec::new(),
+        };
+        let quad = |vertices| Polygon {
+            quad: true,
+            vertices,
+            colors: [[0x80; 3]; 4],
+            uv: [[0; 2]; 4],
+            texture: None,
+            translucent: false,
+        };
+        assert!(ever_faces(&mesh, &quad([0, 1, 2, 3])));
+        assert!(!ever_faces(&mesh, &quad([0, 0, 1, 2])));
+        assert!(!ever_faces(&mesh, &quad([0, 3, 1, 2])));
+    }
+
     #[test]
     fn quads_are_two_clockwise_triangles() {
         let quad = Quad::image(Renderer::WHITE, [0.0, 0.0, 2.0, 2.0], [[1.0; 3]; 4]);

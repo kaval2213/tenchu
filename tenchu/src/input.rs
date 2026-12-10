@@ -172,7 +172,11 @@ impl Controls {
             let (x, y) = (stick(pad.axis(Axis::RightX)), stick(pad.axis(Axis::RightY)));
             let speed = self.sensitivity.right_stick as f32;
             input.turn += x * speed * 2.0 * turn;
-            let y = if self.sensitivity.stick_invert_y { y } else { -y };
+            let y = if self.sensitivity.stick_invert_y {
+                y
+            } else {
+                -y
+            };
             input.look += Vec2::new(x, y) * speed * engine::angle(LOOK_STEP);
             if (input.held, input.side) != before {
                 self.pad_playing = true;
