@@ -149,7 +149,7 @@ impl Controls {
             }
             input.turn = moved.x;
             // Mouse down looks down: the arrows are the other way round (↓ looks up), the right
-            // stick stays as them.
+            // stick by default as them.
             input.look = match self.sensitivity.invert_y {
                 true => Vec2::new(moved.x, -moved.y),
                 false => moved,
@@ -172,7 +172,8 @@ impl Controls {
             let (x, y) = (stick(pad.axis(Axis::RightX)), stick(pad.axis(Axis::RightY)));
             let speed = self.sensitivity.right_stick as f32;
             input.turn += x * speed * 2.0 * turn;
-            input.look += Vec2::new(x, -y) * speed * engine::angle(LOOK_STEP);
+            let y = if self.sensitivity.stick_invert_y { y } else { -y };
+            input.look += Vec2::new(x, y) * speed * engine::angle(LOOK_STEP);
             if (input.held, input.side) != before {
                 self.pad_playing = true;
             } else if before != (0, Buttons::empty()) {

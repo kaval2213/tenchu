@@ -74,6 +74,8 @@ pub struct Sensitivity {
     pub right_stick: f64,
     /// The mouse looks up as it goes down.
     pub invert_y: bool,
+    /// The right stick looks up as it goes up (the arrows look up as it goes down).
+    pub stick_invert_y: bool,
 }
 
 pub type Bindings<T> = BTreeMap<Action, Vec<Named<T>>>;
@@ -321,6 +323,7 @@ impl Default for Sensitivity {
             mouse: 0.002,
             right_stick: 1.0,
             invert_y: false,
+            stick_invert_y: false,
         }
     }
 }
@@ -470,9 +473,10 @@ mod tests {
     }
 
     #[test]
-    fn vibration_and_sound_go_through_the_file() {
+    fn vibration_sound_and_stick_invert_go_through_the_file() {
         let mut settings = Settings::default();
         settings.vibration = !settings.vibration;
+        settings.sensitivity.stick_invert_y = !settings.sensitivity.stick_invert_y;
         settings.sound.stereo = !settings.sound.stereo;
         settings.sound.music ^= 1;
         settings.sound.effects ^= 1;

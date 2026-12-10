@@ -503,6 +503,7 @@ fn controls(ui: &mut egui::Ui, settings: &mut Settings, waiting: &mut Option<(Ac
     );
     ui.add(Slider::new(&mut sensitivity.right_stick, 0.25..=4.0).text("Right stick sensitivity"));
     ui.checkbox(&mut sensitivity.invert_y, "Invert mouse Y");
+    ui.checkbox(&mut sensitivity.stick_invert_y, "Invert right stick Y");
     ui.checkbox(&mut settings.vibration, "Vibration");
     if ui.button("Defaults").clicked() {
         *settings = Settings {
