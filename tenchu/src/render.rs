@@ -886,6 +886,15 @@ fn run<K: PartialEq>(runs: &mut Vec<(K, Vec<u8>)>, key: K) -> &mut Vec<u8> {
     &mut runs[i].1
 }
 
+/// The GPU blends only the texels with STP: a semi-transparent polygon of an image without them is
+/// opaque.
+fn drawn_blend(blend: Blend, texels: &[[u8; 4]]) -> Blend {
+    match texels.iter().any(|t| t[3] == engine::tim::STP) {
+        true => blend,
+        false => Blend::Opaque,
+    }
+}
+
 /// Whether `polygon` faces the eye from anywhere: the PS1 culls a quad whole by the turn of
 /// corners 0-1-2 alone, and corners on one line never turn.
 fn ever_faces(mesh: &Mesh, polygon: &Polygon) -> bool {
@@ -947,6 +956,10 @@ impl Renderer {
         let mut runs = Vec::new();
         let mut own = Vec::new();
         for ((key, blend), bytes) in by_texture {
+            let blend = match key {
+                Some(key) if blend != Blend::Opaque => drawn_blend(blend, &textures.image(key).2),
+                _ => blend,
+            };
             let texture = match key {
                 None => Self::WHITE,
                 Some(key) => match uploaded.get(&key) {
@@ -1513,6 +1526,17 @@ mod tests {
         assert!(ever_faces(&mesh, &quad([0, 1, 2, 3])));
         assert!(!ever_faces(&mesh, &quad([0, 0, 1, 2])));
         assert!(!ever_faces(&mesh, &quad([0, 3, 1, 2])));
+    }
+
+    #[test]
+    fn a_semi_transparent_image_without_stp_texels_is_opaque() {
+        use engine::tim::{OPAQUE, STP, TRANSPARENT};
+        let solid = [[9, 9, 9, OPAQUE], [0, 0, 0, TRANSPARENT]];
+        assert_eq!(drawn_blend(Blend::Half, &solid), Blend::Opaque);
+        assert_eq!(
+            drawn_blend(Blend::Half, &[solid[0], [9, 9, 9, STP]]),
+            Blend::Half
+        );
     }
 
     #[test]
