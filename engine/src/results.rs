@@ -270,7 +270,7 @@ impl Results {
             rank,
             best,
             frame: time,
-            prev: 0,
+            prev: u16::MAX,
             kind,
             sound,
             video: data.edition().video(),
@@ -615,8 +615,11 @@ mod tests {
         // `sin(0) · 127 / 4096 + 127`, `cos(0) · 80 / 4096 + 127`; a quarter of 90 frames on — the
         // other way.
         assert_eq!(shimmer(&results), (127, 207));
+        assert_eq!(results.frame(PAD_CROSS | PAD_TRIANGLE), None);
+        results.frame(0);
         assert_eq!(results.frame(PAD_CROSS | PAD_TRIANGLE), Some(Next::Next));
         let mut results = new();
+        results.prev = 0;
         results.frame = 22;
         assert_eq!(shimmer(&results), (253, 129));
         assert_eq!(results.frame(PAD_START), Some(Next::Retry));

@@ -277,7 +277,7 @@ impl Check {
         let text = exe.cstr(exe.u32(messages + 4 * CARD_INVALID)?)?;
         Ok(Self {
             images: [glyphs(&text)],
-            prev: 0,
+            prev: u16::MAX,
             sound: Sound::default(),
         })
     }

@@ -184,8 +184,7 @@ impl Briefing {
             fade: -FADE,
             scroll: -160 * 256,
             drawn: None,
-            // Japan reads the pad before: what is held is no press.
-            prev: if edition.japan() { u16::MAX } else { 0 },
+            prev: u16::MAX,
             sound: Sound::xa_only(data)?,
         }))
     }
@@ -600,5 +599,23 @@ mod tests {
 
         let mut b = akindo().unwrap();
         assert_eq!(b.frame(PAD_START | PAD_SELECT), Some(Next::Menu));
+    }
+
+    /// The × held from the results is no press: only a new one fades out.
+    #[test]
+    fn held_cross_does_not_skip() {
+        if crate::data::tests::no_data() {
+            return;
+        }
+        let Some(mut b) = akindo() else {
+            return;
+        };
+        for _ in 0..20 {
+            assert_eq!(b.frame(PAD_CROSS), None);
+        }
+        assert_eq!(b.fade(), 0.0);
+        b.frame(0);
+        b.frame(PAD_CROSS);
+        assert_eq!(b.fade(), 16.0 / 255.0);
     }
 }
